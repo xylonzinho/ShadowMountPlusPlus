@@ -8,3 +8,4 @@ refs/*
 docs/*
 .idea
 logs
+/partial_logs/
