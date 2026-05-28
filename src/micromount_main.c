@@ -123,6 +123,10 @@
  *   MM_GAME_ID              Title ID string, e.g. "PPSA07923"
  *   MM_STOP_ON_SUCCESS      1 = stop after first working combo (default)
  *                           0 = continue and log all working combos
+ *   MM_SKIP_UNMOUNT_ON_SUCCESS
+ *                           1 = keep the first successful mount active and
+ *                               leave its LVD attachment in place
+ *                           0 = unmount after post-mount actions
  *   MM_WAIT_AFTER_MOUNT_SEC Seconds to wait after a successful mount before
  *                           listing the directory (default 15)
  *   MM_DEEP_BRUTE           0 = fast scan (1,536 attempts)
@@ -158,7 +162,8 @@
  * ========================================================================= */
 
 #define MM_GAME_ID               "PPSA07923"   /* <-- change to your game ID  */
-#define MM_STOP_ON_SUCCESS       0             /* 1=stop on first success     */
+#define MM_STOP_ON_SUCCESS       1             /* 1=stop on first success     */
+#define MM_SKIP_UNMOUNT_ON_SUCCESS 1           /* 1=keep first successful mount active */
 #define MM_WAIT_AFTER_MOUNT_SEC  2             /* wait before listing dir     */
 #define MM_DEEP_BRUTE            0             /* 1=try ALL lvd/nm combos     */
 #define MM_LIST_AFTER_MOUNT      0             /* 1=list mounted fs before bench */
@@ -228,7 +233,7 @@ static const char *mm_forbidden_rel_paths[] = {
 #define MM_PFS_FILE    "/data/homebrew/" MM_GAME_ID ".pfs"
 #define MM_MOUNT_POINT_PREFIX "/mnt/sandbox/pfsmnt/"
 /* fallback if sandbox path is unusable */
-#define MM_MOUNT_FALLBACK_ROOT "/data/micromount/mnt"
+#define MM_MOUNT_FALLBACK_ROOT "/data/homebrew"
 #define MM_MOUNT_FALLBACK_PREFIX MM_MOUNT_FALLBACK_ROOT "/" MM_GAME_ID
 
 #define MM_LOG_BASE_DIR  "/data/micromount/" MM_GAME_ID
@@ -393,16 +398,16 @@ typedef struct {
 static const mm_representative_mount_t mm_representative_mounts[] = {
     {0,   512, true,  0x9, "pfs",             "AC", "game",   true,  false}, /* OK content-key fallback before older GD/system path */
     {5,   512, true,  0x9, "pfs",             "GD", "system", true,  false}, /* OK legacy kstuff-lite-inspired fallback */
-//    {0,   512, true,  0x9, "pfs",             "SD", "game",   true,  false}, /* closest to strict 512/64K single-profile guess */
-//    {0, 32768, false, 0x9, "pfs",             "SD", "game",   true,  false}, /* repo default PFS sector */
-//    {0, 65536, false, 0x9, "pfs",             "SD", "game",   true,  false}, /* exact match for 64 KiB block images */
-//    {5,   512, true,  0x9, "pfs",             "SD", "game",   true,  false}, /* image_type=5 fallback with same mount class */
-//    {5, 32768, false, 0x9, "pfs",             "SD", "game",   true,  false}, /* save-data style attach + default PFS sector */
-//    {0,   512, true,  0x8, "pfs",             "SD", "game",   false, false}, /* same profile without RO/raw0x9 coupling */
-//    {5,   512, true,  0x8, "pfs",             "SD", "game",   false, false}, /* image_type=5 RW counterpart */
-//    {0, 32768, false, 0x9, "transaction_pfs", "SD", "game",   true,  false}, /* transactional fallback, keep same core knobs */
-//    {2,   512, true,  0x9, "pfs",             "SD", "game",   true,  false}, /* keep one img=2 sample after preferred families */
-//    {2,   512, true,  0x8, "transaction_pfs", "SD", "game",   false, false}, /* last representative alt family */
+    {0,   512, true,  0x9, "pfs",             "SD", "game",   true,  false}, /* closest to strict 512/64K single-profile guess */
+    {0, 32768, false, 0x9, "pfs",             "SD", "game",   true,  false}, /* repo default PFS sector */
+    {0, 65536, false, 0x9, "pfs",             "SD", "game",   true,  false}, /* exact match for 64 KiB block images */
+    {5,   512, true,  0x9, "pfs",             "SD", "game",   true,  false}, /* image_type=5 fallback with same mount class */
+    {5, 32768, false, 0x9, "pfs",             "SD", "game",   true,  false}, /* save-data style attach + default PFS sector */
+    {0,   512, true,  0x8, "pfs",             "SD", "game",   false, false}, /* same profile without RO/raw0x9 coupling */
+    {5,   512, true,  0x8, "pfs",             "SD", "game",   false, false}, /* image_type=5 RW counterpart */
+    {0, 32768, false, 0x9, "transaction_pfs", "SD", "game",   true,  false}, /* transactional fallback, keep same core knobs */
+    {2,   512, true,  0x9, "pfs",             "SD", "game",   true,  false}, /* keep one img=2 sample after preferred families */
+    {2,   512, true,  0x8, "transaction_pfs", "SD", "game",   false, false}, /* last representative alt family */
 };
 #define MM_REPRESENTATIVE_MOUNT_COUNT ((int)(sizeof(mm_representative_mounts)/sizeof(mm_representative_mounts[0])))
 
@@ -2194,7 +2199,7 @@ static long long mm_read_file_with_timeout(int fd, char *buf, size_t bufsz) {
     return total;
 }
 
-static void mm_run_read_benchmark_inner(const char *mount_root,
+static bool mm_run_read_benchmark_inner(const char *mount_root,
                                         const char *cid)
 {
     mm_log("BENCH start: root=%s passes=%d buf=%d",
@@ -2209,12 +2214,12 @@ static void mm_run_read_benchmark_inner(const char *mount_root,
         char target_file[2048];
         if (!mm_resolve_bench_target_file(mount_root, target_file, sizeof(target_file))) {
             /* error already logged inside the resolver */
-            return;
+            return false;
         }
         if (!mm_append_bench_file(&files, &nfiles, &cap, target_file)) {
             mm_log("BENCH: failed to allocate target file entry, skipping");
             free(files);
-            return;
+            return false;
         }
         mm_log("BENCH: single-file mode target=%s", target_file);
     } else {
@@ -2225,7 +2230,7 @@ static void mm_run_read_benchmark_inner(const char *mount_root,
     if (nfiles == 0) {
         mm_log("BENCH: no readable files found, skipping");
         if (files) free(files);
-        return;
+        return false;
     }
 
     if (MM_BENCH_TARGET_PATH[0] == '\0') {
@@ -2256,7 +2261,7 @@ static void mm_run_read_benchmark_inner(const char *mount_root,
         mm_log("BENCH: malloc failed, skipping");
         for (int i = 0; i < nfiles; i++) free(files[i]);
         free(files);
-        return;
+        return false;
     }
 
     double pass_speeds[MM_BENCH_PASSES]; /* bytes/sec per pass */
@@ -2352,7 +2357,7 @@ static void mm_run_read_benchmark_inner(const char *mount_root,
         mm_log("BENCH: no valid passes, cannot compute statistics");
         for (int i = 0; i < nfiles; i++) free(files[i]);
         free(files);
-        return;
+        return false;
     }
 
     double sum = 0.0;
@@ -2395,13 +2400,14 @@ static void mm_run_read_benchmark_inner(const char *mount_root,
 
     for (int i = 0; i < nfiles; i++) free(files[i]);
     free(files);
+    return true;
 }
 
 /*
  * Run benchmark in a child process so parent scan can continue even if
  * benchmark path traversal/read hangs in kernel state.
  */
-static void mm_run_read_benchmark(const char *mount_root,
+static bool mm_run_read_benchmark(const char *mount_root,
                                   const char *cid)
 {
     pid_t pid = fork();
@@ -2411,7 +2417,7 @@ static void mm_run_read_benchmark(const char *mount_root,
         mm_log_bench_watchdog_event(cid, mount_root, "fork_failed",
                                     MM_BENCH_TOTAL_TIMEOUT_SEC,
                                     "benchmark watchdog fork failed");
-        return;
+        return false;
     }
 
     if (pid == 0) {
@@ -2442,8 +2448,8 @@ static void mm_run_read_benchmark(const char *mount_root,
             g_attempts_fp = NULL;
         }
 
-        mm_run_read_benchmark_inner(mount_root, cid);
-        _exit(0);
+        bool ok = mm_run_read_benchmark_inner(mount_root, cid);
+        _exit(ok ? 0 : 1);
     }
 
     /* ---- parent: log watchdog info after child is fully set up ---- */
@@ -2456,12 +2462,14 @@ static void mm_run_read_benchmark(const char *mount_root,
         if (w == pid) {
             if (WIFEXITED(status)) {
                 mm_log("BENCH watchdog: child exited status=%d", WEXITSTATUS(status));
+                return WEXITSTATUS(status) == 0;
             } else if (WIFSIGNALED(status)) {
                 mm_log("BENCH watchdog: child killed by signal=%d", WTERMSIG(status));
+                return false;
             } else {
                 mm_log("BENCH watchdog: child finished (status=0x%X)", status);
+                return false;
             }
-            return;
         }
 
         if (time(NULL) - start >= (time_t)MM_BENCH_TOTAL_TIMEOUT_SEC)
@@ -2482,10 +2490,11 @@ static void mm_run_read_benchmark(const char *mount_root,
         int status = 0;
         pid_t w = waitpid(pid, &status, WNOHANG);
         if (w == pid)
-            return;
+            return false;
         mm_sleep_us(100000);
     }
     mm_log("BENCH watchdog: child not reaped quickly; continuing scan");
+    return false;
 }
 
 /* =========================================================================
@@ -2501,6 +2510,7 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
                            const mm_scan_plan_t *plan)
 {
     int successes = 0;
+    bool preserve_active_mount = false;
     int total_lvd_tries   = 0;
     int total_lvd_success = 0;
     int total_nm_tries    = 0; /* executed in this run */
@@ -2511,7 +2521,8 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
     const int total_nm_max = plan->total_nm_max;
 
     mm_log("=== BRUTE FORCE START: %s -> %s ===", pfs_file, mount_point);
-    mm_log("    deep=%d  stop_on_success=%d", MM_DEEP_BRUTE, MM_STOP_ON_SUCCESS);
+    mm_log("    deep=%d  stop_on_success=%d  skip_unmount_on_success=%d",
+           MM_DEEP_BRUTE, MM_STOP_ON_SUCCESS, MM_SKIP_UNMOUNT_ON_SUCCESS);
     mm_log("    planned: lvd=%d nmount=%d", total_lvd_max, total_nm_max);
     if (MM_OPTIMIZED_MODE) {
         int raw_total_nm = plan->total_lvd_max * plan->raw_nm_per_lvd;
@@ -2531,7 +2542,9 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
      * Outer loop: LVD attach parameters
      * ================================================================ */
     for (int lvd_linear_index = 0;
-         lvd_linear_index < plan->total_lvd_max && !(MM_STOP_ON_SUCCESS && successes);
+         lvd_linear_index < plan->total_lvd_max &&
+         !(MM_STOP_ON_SUCCESS && successes) &&
+         !preserve_active_mount;
          lvd_linear_index++) {
 
         const mm_lvd_combo_t *lvd = &plan->lvd_combos[lvd_linear_index];
@@ -2574,7 +2587,9 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
         bool detach_needed = true;
 
         for (int nm_local_index = 0;
-             nm_local_index < lvd->nm_count && !(MM_STOP_ON_SUCCESS && successes);
+             nm_local_index < lvd->nm_count &&
+             !(MM_STOP_ON_SUCCESS && successes) &&
+             !preserve_active_mount;
              nm_local_index++) {
                         const mm_nm_candidate_t *nm = &plan->nm_candidates[lvd->nm_offset + nm_local_index];
                         int ift = nm->ift;
@@ -2668,6 +2683,52 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
                                                      errbuf, sizeof(errbuf),
                                                      &attempt_errno);
                         if (ok) {
+                            bool benchmark_ok = true;
+
+                            mm_log("NM MOUNTED scan=[%d/%d] cid=%s dev=%s mp=%s img=%u sec=%u sec2=%u raw=0x%X nm={%s}",
+                                   attempt_index, total_nm_max,
+                                   cid, devname, attempt_mount_point,
+                                   image_type, sector_size, secondary_unit,
+                                   (unsigned)raw_flags, combo);
+
+                            /* wait, optionally list, benchmark */
+                            snprintf(g_active_cid, sizeof(g_active_cid), "%s", cid);
+                            mm_log("Waiting %d sec before post-mount actions...", MM_WAIT_AFTER_MOUNT_SEC);
+                            mm_sleep_sec((unsigned)MM_WAIT_AFTER_MOUNT_SEC);
+                            if (MM_LIST_AFTER_MOUNT) {
+                                mm_list_dir_recursive(attempt_mount_point, attempt_mount_point, 0);
+                            } else {
+                                mm_log("LIST skipped: MM_LIST_AFTER_MOUNT=0");
+                            }
+                            if (MM_BENCH_ENABLED)
+                                benchmark_ok = mm_run_read_benchmark(attempt_mount_point, cid);
+                            g_active_cid[0] = '\0';
+
+                            if (!benchmark_ok) {
+                                mm_log("  benchmark validation failed; treating mount attempt as failure");
+                                if (unmount(attempt_mount_point, MNT_FORCE) != 0)
+                                    mm_log("  unmount after benchmark failure failed: %s", strerror(errno));
+                                else
+                                    mm_log("  unmounted after benchmark failure");
+                                mm_attempt_log_event(cid,
+                                                     attempt_index, total_nm_max,
+                                                     lvd_linear_index + 1, total_lvd_max,
+                                                     image_type, sector_size, secondary_unit,
+                                                     raw_flags, norm_flags,
+                                                     mm_fstypes[ift], mm_mkeymodes[imk], mm_budgetids[ibu],
+                                                     sv, pg, disc, use_ekpfs, rdonly, force,
+                                                     "fail",
+                                                     0,
+                                                     "benchmark_validation_failed",
+                                                     "nmount succeeded but benchmark validation failed");
+                                if (z >= 0 && z < g_tracker.total && !g_tracker.done[z]) {
+                                    g_tracker.done[z] = true;
+                                    g_tracker.started[z] = false;
+                                    g_tracker.completed++;
+                                }
+                                continue;
+                            }
+
                             total_nm_success++;
                             successes++;
                             mm_attempt_log_event(cid,
@@ -2680,7 +2741,7 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
                                                  "success",
                                                  0,
                                                  "",
-                                                 "nmount succeeded");
+                                                 "nmount and post-mount validation succeeded");
                             mm_log("*** SUCCESS scan=[%d/%d] success#%d cid=%s dev=%s mp=%s img=%u sec=%u sec2=%u raw=0x%X nm={%s} ***",
                                    attempt_index, total_nm_max, successes,
                                    cid, devname, attempt_mount_point,
@@ -2692,27 +2753,20 @@ static int mm_brute_force(const char *pfs_file, off_t file_size,
                                 g_tracker.completed++;
                             }
 
-                            /* wait, optionally list, benchmark */
-                            snprintf(g_active_cid, sizeof(g_active_cid), "%s", cid);
-                            mm_log("Waiting %d sec before post-mount actions...", MM_WAIT_AFTER_MOUNT_SEC);
-                            mm_sleep_sec((unsigned)MM_WAIT_AFTER_MOUNT_SEC);
-                            if (MM_LIST_AFTER_MOUNT) {
-                                mm_list_dir_recursive(attempt_mount_point, attempt_mount_point, 0);
+                            if (MM_SKIP_UNMOUNT_ON_SUCCESS) {
+                                mm_log("  unmount skipped: preserving mount at %s and keeping LVD attached",
+                                       attempt_mount_point);
+                                detach_needed = false;
+                                preserve_active_mount = true;
                             } else {
-                                mm_log("LIST skipped: MM_LIST_AFTER_MOUNT=0");
+                                if (unmount(attempt_mount_point, MNT_FORCE) != 0)
+                                    mm_log("  unmount failed: %s", strerror(errno));
+                                else
+                                    mm_log("  unmounted OK");
                             }
-                            if (MM_BENCH_ENABLED)
-                                mm_run_read_benchmark(attempt_mount_point, cid);
-                            g_active_cid[0] = '\0';
-
-                            /* unmount */
-                            if (unmount(attempt_mount_point, MNT_FORCE) != 0)
-                                mm_log("  unmount failed: %s", strerror(errno));
-                            else
-                                mm_log("  unmounted OK");
 
                             /* If stop on success, also signal outer loops */
-                            if (MM_STOP_ON_SUCCESS)
+                            if (MM_STOP_ON_SUCCESS || preserve_active_mount)
                                 goto done_mount_attempts;
 
                         } else {
@@ -2750,6 +2804,8 @@ done_mount_attempts:
     mm_log("=== BRUTE FORCE DONE: lvd_tries=%d lvd_ok=%d nm_exec=%d nm_skip_resume=%d nm_ok=%d completed_total=%d/%d ===",
            total_lvd_tries, total_lvd_success, total_nm_tries,
            total_nm_skipped, total_nm_success, g_tracker.completed, g_tracker.total);
+    if (preserve_active_mount)
+        mm_log("preserved successful mount because MM_SKIP_UNMOUNT_ON_SUCCESS=1");
 
     return successes;
 }
